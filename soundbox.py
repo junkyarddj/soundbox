@@ -1,5 +1,8 @@
 import asyncio
 import signal
+import subprocess
+
+import numpy as np
 
 from channel import load_channels
 from conductor import conductor
@@ -62,18 +65,25 @@ async def main():
         print("All channels stopped")
 
     def test_channel(name):
-        channel = channels.get(name)
-        if channel is None:
+        try:
+            midi_note = 50 + int(name)
+        except ValueError:
             return
-        preview_frames = min(
-            mixer.samplerate,
-            len(channel.sample),
+
+        duration = 0.2
+        frames = int(mixer.samplerate * duration)
+        time = np.arange(frames, dtype=np.float32) / mixer.samplerate
+        frequency = 440 * 2 ** ((midi_note - 69) / 12)
+        envelope = np.exp(-time * 18)
+        beep = 0.5 * np.sin(2 * np.pi * frequency * time) * envelope
+        mixer.play(beep.astype(np.float32), key="test")
+        print(f"Test beep for channel {name}")
+
+    def shutdown_device():
+        subprocess.run(
+            ["sudo", "-n", "/usr/bin/systemctl", "poweroff"],
+            check=True,
         )
-        mixer.play(
-            channel.sample[:preview_frames],
-            key=f"test:{name}",
-        )
-        print(f"Testing channel {name}")
 
     hardware = Hardware(
         on_channel=set_channel,
@@ -81,6 +91,7 @@ async def main():
         on_kill=kill_all,
         on_previous=lambda: replace_channels(genre_index - 1),
         on_next=lambda: replace_channels(genre_index + 1),
+        on_shutdown=shutdown_device,
     )
     play_title()
 

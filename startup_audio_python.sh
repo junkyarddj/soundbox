@@ -26,6 +26,11 @@
 #
 # To start the user service at boot without logging in:
 #   sudo loginctl enable-linger steve
+#
+# Allow the GPIO 15 + GPIO 18 10-second hold to power off the Pi:
+#   sudo visudo -f /etc/sudoers.d/soundbox-poweroff
+# Add this line, then save and exit:
+#   steve ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff
 # Replace "steve" and the paths above if the Pi uses a different username.
 
 set -e

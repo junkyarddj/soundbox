@@ -27,12 +27,13 @@ WHITE = (255, 255, 255)
 
 class Hardware:
     def __init__(self, on_channel, on_test, on_kill, on_previous, on_next,
-                 num_pixels=60):
+                 on_shutdown, num_pixels=60, shutdown_hold_seconds=10):
         self.on_channel = on_channel
         self.on_test = on_test
         self.on_kill = on_kill
         self.on_previous = on_previous
         self.on_next = on_next
+        self.on_shutdown = on_shutdown
 
         self.chip = lgpio.gpiochip_open(0)
         self.last_time = {}
@@ -40,6 +41,12 @@ class Hardware:
         self.callbacks = []
         self.running = True
         self._beat = threading.Event()
+        self._state_lock = threading.Lock()
+        self._test_mode = False
+        self._test_release_pins = set()
+        self._shutdown_hold_seconds = shutdown_hold_seconds
+        self._shutdown_hold_started = None
+        self._shutdown_requested = threading.Event()
         self.pixels = None
 
         for pin in MAGNETIC_BUTTONS:
@@ -68,6 +75,12 @@ class Hardware:
             )
             self.callbacks.append(callback)
 
+        threading.Thread(
+            target=self._monitor_shutdown_hold,
+            name="shutdown-monitor",
+            daemon=True,
+        ).start()
+
         if board is not None and neopixel is not None:
             self.pixels = neopixel.NeoPixel(
                 board.D2,
@@ -89,17 +102,27 @@ class Hardware:
         del chip, timestamp
         now = time.monotonic()
 
-        if now - self.last_time[pin] < DEBOUNCE_TIME:
-            return
-
         state = 1 if level == 0 else 0
-        if state == self.last_state[pin]:
-            return
+        with self._state_lock:
+            if now - self.last_time[pin] < DEBOUNCE_TIME:
+                return
+            if state == self.last_state[pin]:
+                return
 
-        self.last_time[pin] = now
-        self.last_state[pin] = state
+            self.last_time[pin] = now
+            self.last_state[pin] = state
 
-        if pin == 18 and state == 1:
+            if self.last_state[15] and self.last_state[18]:
+                if self._shutdown_hold_started is None:
+                    self._shutdown_hold_started = now
+            else:
+                self._shutdown_hold_started = None
+
+        if pin == 15:
+            if state == 1:
+                self._test_mode = True
+                print("Test mode: press a channel")
+        elif pin == 18 and state == 1:
             self.on_kill()
         elif pin == 23 and state == 1:
             self.on_previous()
@@ -107,10 +130,30 @@ class Hardware:
             self.on_next()
         elif pin in MAGNETIC_BUTTONS:
             channel_name = MAGNETIC_BUTTONS[pin]
-            if self.last_state.get(15, 0) == 1 and state == 1:
+            if state == 1 and self._test_mode:
+                self._test_mode = False
+                self._test_release_pins.add(pin)
                 self.on_test(channel_name)
+            elif pin in self._test_release_pins:
+                self._test_release_pins.remove(pin)
             else:
                 self.on_channel(channel_name, state)
+
+    def _monitor_shutdown_hold(self):
+        while self.running and not self._shutdown_requested.is_set():
+            with self._state_lock:
+                hold_started = self._shutdown_hold_started
+
+            if (
+                hold_started is not None
+                and time.monotonic() - hold_started >= self._shutdown_hold_seconds
+            ):
+                self._shutdown_requested.set()
+                print("Shutdown sequence triggered; powering off")
+                self.on_shutdown()
+                return
+
+            self._shutdown_requested.wait(0.05)
 
     def _led_loop(self):
         last_flash_time = time.monotonic()
@@ -120,6 +163,13 @@ class Hardware:
 
         while self.running:
             now = time.monotonic()
+
+            if self._shutdown_requested.is_set():
+                red_on = not red_on
+                self.pixels.fill((255, 0, 0) if red_on else OFF)
+                self.pixels.show()
+                time.sleep(0.25)
+                continue
 
             if now - last_flash_time >= flash_interval:
                 red_on = not red_on
