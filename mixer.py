@@ -4,9 +4,10 @@ import numpy as np
 import sounddevice as sd
 
 class _Voice:
-    def __init__(self, audio: np.ndarray):
+    def __init__(self, audio: np.ndarray, key=None):
         self.audio = audio
         self.position = 0
+        self.key = key
 
     def finished(self):
         return self.position >= len(self.audio)
@@ -17,10 +18,12 @@ class Mixer:
     def __init__(
         self,
         samplerate=44100,
-        blocksize=64,
+        blocksize=256,
+        gain=0.7,
     ):
         self.samplerate = samplerate
         self.blocksize = blocksize
+        self.gain = gain
 
         self.voices = []
         self.lock = threading.Lock()
@@ -38,13 +41,23 @@ class Mixer:
     def stop(self):
         self.stream.stop()
 
-    def play(self, audio: np.ndarray):
+    def close(self):
+        self.stop()
+        self.stream.close()
+
+    def play(self, audio: np.ndarray, key=None):
 
         if audio.ndim == 1:
             audio = np.column_stack([audio, audio])
 
         with self.lock:
-            self.voices.append(_Voice(audio))
+            if key is not None:
+                self.voices = [v for v in self.voices if v.key != key]
+            self.voices.append(_Voice(audio, key))
+
+    def clear(self):
+        with self.lock:
+            self.voices.clear()
 
     def callback(
         self,
@@ -87,6 +100,7 @@ class Mixer:
             for voice in dead:
                 self.voices.remove(voice)
 
+        mix *= self.gain
         np.clip(
             mix,
             -1.0,

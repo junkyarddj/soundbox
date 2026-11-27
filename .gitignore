@@ -1,1 +1,6 @@
 __pycache__/
+samples/*
+!samples/*/
+samples/*/*
+!samples/*/config.py
+.DS_Store
